@@ -287,11 +287,29 @@ static ssize_t cache_write(struct file *f, const char __user *ubuf,
 		 *   constructor's state is there (state == 0, list empty),
 		 *   and keep them on the "held" list.  Stop with -ENOMEM on failure.
 		 */
+		for (i = 0; i < n; i++) {
+			r = kmem_cache_alloc(req_cache, GFP_KERNEL);
+			if (!r) {
+				ret = -ENOMEM;
+				break;
+			}
+			WARN_ON_ONCE(r->state != 0 || !list_empty(&r->node));
+			list_add_tail(&r->node, &held);
+			nheld++;
+		}
 	} else if (!strcmp(op, "free")) {
 		/*
 		 * TODO T5: Free up to n held objects.  Restore the constructed
 		 *   state first: list_del_init() so that node is empty again.
 		 */
+		i = 0;
+		list_for_each_entry_safe(r, tmp, &held, node) {
+			if (i++ >= n)
+				break;
+			list_del_init(&r->node);
+			kmem_cache_free(req_cache, r);
+			nheld--;
+		}
 	} else {
 		ret = -EINVAL;
 	}
@@ -321,6 +339,16 @@ static int __init lfd_mem_init(void)
 	 *   slide 40).  Then create req_pool with POOL_MIN reserved objects
 	 *   from that cache (mempool_create_slab_pool).  Clean up on error.
 	 */
+	req_cache = kmem_cache_create("lfd_req", sizeof(struct lfd_req), 0,
+				      SLAB_HWCACHE_ALIGN, lfd_req_ctor);
+	if (!req_cache)
+		return -ENOMEM;
+
+	req_pool = mempool_create_slab_pool(POOL_MIN, req_cache);
+	if (!req_pool) {
+		kmem_cache_destroy(req_cache);
+		return -ENOMEM;
+	}
 
 	dir = debugfs_create_dir("lfd_mem", NULL);
 	debugfs_create_file("sizes", 0400, dir, NULL, &sizes_fops);
@@ -341,6 +369,8 @@ static void __exit lfd_mem_exit(void)
 		kmem_cache_free(req_cache, r);
 	}
 	/* TODO T5: Destroy the pool, then the cache (order matters: why?). */
+	mempool_destroy(req_pool);
+	kmem_cache_destroy(req_cache);
 }
 
 module_init(lfd_mem_init);
