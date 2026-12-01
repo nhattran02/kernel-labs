@@ -25,6 +25,7 @@
 static struct dentry *dir;
 
 /* ------------------------------------------------------------------ T1 */
+/* size classes: kmalloc-8, -16, -32, -64, -96, -128, -192, -256, -512, -1k .. -8k */
 static const size_t sizes[] = {
 	1, 8, 24, 33, 64, 96, 100, 128, 192, 200, 256, 500, 1000, 1024,
 	2000, 3000, 4096, 5000, 8192, 10000,
@@ -32,6 +33,9 @@ static const size_t sizes[] = {
 
 static int sizes_show(struct seq_file *m, void *v)
 {
+	size_t req, usable, waste;
+	void *p;
+
 	seq_puts(m, "# requested usable waste%\n");
 	/*
 	 * TODO T1: For every entry of sizes[], kmalloc() it, ask ksize() for
@@ -39,6 +43,17 @@ static int sizes_show(struct seq_file *m, void *v)
 	 *   wasted percent of usable), and free it.  Skip failed allocations.
 	 *   Deck 01 slides 33-34.
 	 */
+	for (unsigned int i = 0; i < ARRAY_SIZE(sizes); i++) {
+		req = sizes[i];
+		p = kmalloc(req, GFP_KERNEL);
+		if (!p)
+			continue;
+		usable = ksize(p);
+		waste = (usable - req) * 100 / usable;
+		seq_printf(m, "%9zu %6zu %5zu\n", req, usable, waste);
+		kfree(p);
+	}
+
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(sizes);
