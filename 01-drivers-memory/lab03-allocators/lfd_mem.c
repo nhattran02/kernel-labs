@@ -25,6 +25,7 @@
 static struct dentry *dir;
 
 /* ------------------------------------------------------------------ T1 */
+/* size classes: kmalloc-8, -16, -32, -64, -96, -128, -192, -256, -512, -1k .. -8k */
 static const size_t sizes[] = {
 	1, 8, 24, 33, 64, 96, 100, 128, 192, 200, 256, 500, 1000, 1024,
 	2000, 3000, 4096, 5000, 8192, 10000,
@@ -32,6 +33,9 @@ static const size_t sizes[] = {
 
 static int sizes_show(struct seq_file *m, void *v)
 {
+	size_t req, usable, waste;
+	void *p;
+
 	seq_puts(m, "# requested usable waste%\n");
 	/*
 	 * TODO T1: For every entry of sizes[], kmalloc() it, ask ksize() for
@@ -39,6 +43,17 @@ static int sizes_show(struct seq_file *m, void *v)
 	 *   wasted percent of usable), and free it.  Skip failed allocations.
 	 *   Deck 01 slides 33-34.
 	 */
+	for (unsigned int i = 0; i < ARRAY_SIZE(sizes); i++) {
+		req = sizes[i];
+		p = kmalloc(req, GFP_KERNEL);
+		if (!p)
+			continue;
+		usable = ksize(p);
+		waste = (usable - req) * 100 / usable;
+		seq_printf(m, "%9zu %6zu %5zu\n", req, usable, waste);
+		kfree(p);
+	}
+
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(sizes);
@@ -62,6 +77,13 @@ static void contig_report(struct seq_file *m, const char *what,
 	 *   page_to_pfn(virt_to_page()) for linear-map addresses.  Count
 	 *   the places where pfn != prev + 1.  Deck 01 slides 21-25, 36.
 	 */
+	for (off = 0; off < len; off += PAGE_SIZE) {
+		pfn = vm ? vmalloc_to_pfn(buf + off) :
+			  page_to_pfn(virt_to_page(buf + off));
+		if (off && pfn != prev + 1)
+			breaks++;
+		prev = pfn;
+	}
 	/* %px: this file is root-only and the point is to see raw addresses. */
 	seq_printf(m, "%-12s %7zu bytes at %px (%s) pfn-breaks %d\n", what, len,
 		   buf, vm ? "vmalloc area" : "linear map", breaks);
@@ -74,22 +96,23 @@ static int contig_show(struct seq_file *m, void *v)
 	struct page *pg;
 	void *p;
 
-	p = kmalloc(len, GFP_KERNEL);
+	p = kmalloc(len, GFP_KERNEL); /* 64KB */
 	if (p) {
 		contig_report(m, "kmalloc", p, len);
 		kfree(p);
 	}
-	p = vmalloc(len);
+	p = vmalloc(len);	/* 64KB */
 	if (p) {
 		contig_report(m, "vmalloc", p, len);
 		vfree(p);
 	}
-	pg = alloc_pages(GFP_KERNEL, order);
+	pg = alloc_pages(GFP_KERNEL, order); /* 64KB */
 	if (pg) {
+		/* size = PAGE_SIZE * 2^order */
 		contig_report(m, "alloc_pages", page_address(pg), PAGE_SIZE << order);
 		__free_pages(pg, order);
 	}
-	p = kvmalloc(8 * 1024 * 1024, GFP_KERNEL);
+	p = kvmalloc(8 * 1024 * 1024, GFP_KERNEL); /* 8MB */
 	if (p) {
 		contig_report(m, "kvmalloc-8M", p, 8 * 1024 * 1024);
 		kvfree(p);
@@ -113,6 +136,19 @@ static int limits_show(struct seq_file *m, void *v)
 	 *   "alloc_pages(max_order+1) ok|FAILED".  Use __GFP_NOWARN for the
 	 *   requests you expect to fail.  What would happen without it?
 	 */
+	p = kmalloc(KMALLOC_MAX_SIZE, GFP_KERNEL);
+	seq_printf(m, "kmalloc(max) %s\n", p ? "ok" : "FAILED");
+	kfree(p);
+
+	p = kmalloc(KMALLOC_MAX_SIZE + 1, GFP_KERNEL | __GFP_NOWARN);
+	seq_printf(m, "kmalloc(max+1) %s\n", p ? "ok" : "FAILED");
+	kfree(p);
+
+	pg = alloc_pages(GFP_KERNEL | __GFP_NOWARN, MAX_PAGE_ORDER + 1);
+	seq_printf(m, "alloc_pages(max_order+1) %s\n", pg ? "ok" : "FAILED");
+	if (pg)
+		__free_pages(pg, MAX_PAGE_ORDER + 1);
+
 	p = NULL;
 	pg = NULL;
 	return 0;
@@ -127,6 +163,7 @@ static int timing_show(struct seq_file *m, void *v)
 	u64 t0, ns;
 	void *p;
 	int i;
+	struct page *pg;
 
 	seq_puts(m, "# allocator             ns/pair (TCG and KASAN inflate these)\n");
 	t0 = ktime_get_ns();
@@ -135,13 +172,30 @@ static int timing_show(struct seq_file *m, void *v)
 		kfree(p);
 	}
 	ns = div_u64(ktime_get_ns() - t0, TIMING_LOOPS);
-	seq_printf(m, "kmalloc(64)            %8llu\n", ns);
+	seq_printf(m, "%-22s %8llu\n", "kmalloc(64)", ns);
 
 	/*
 	 * TODO T4: Time the same loop for vmalloc(4096)/vfree() and for
 	 *   alloc_page()/__free_page(), and print them in the same format.
 	 *   Why is vmalloc so much more expensive than alloc_page()?
 	 */
+	t0 = ktime_get_ns();
+	for (i = 0; i < TIMING_LOOPS; i++) {
+		p = vmalloc(4096);
+		vfree(p);
+	}
+	ns = div_u64(ktime_get_ns() - t0, TIMING_LOOPS);
+	seq_printf(m, "%-22s %8llu\n", "vmalloc(4096)", ns);
+
+	t0 = ktime_get_ns();
+	for (i = 0; i < TIMING_LOOPS; i++) {
+		pg = alloc_page(GFP_KERNEL);
+		if (pg)
+			__free_page(pg);
+	}
+	ns = div_u64(ktime_get_ns() - t0, TIMING_LOOPS);
+	seq_printf(m, "%-22s %8llu\n", "alloc_page()", ns);
+
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(timing);
@@ -203,6 +257,16 @@ static int pool_test(unsigned long n)
 	 *   allocations succeeded", then give every element back with
 	 *   mempool_free().  Why must this test not use GFP_KERNEL?
 	 */
+	for (i = 0; i < n; i++) {
+		v[i] = mempool_alloc(req_pool, GFP_NOWAIT);
+		if (!v[i])
+			break;
+		got++;
+	}
+	pr_info("pool: %lu of %lu allocations succeeded\n", got, n);
+
+	for (i = 0; i < got; i++)
+		mempool_free(v[i], req_pool);
 	kfree(v);
 	return 0;
 }
@@ -233,11 +297,29 @@ static ssize_t cache_write(struct file *f, const char __user *ubuf,
 		 *   constructor's state is there (state == 0, list empty),
 		 *   and keep them on the "held" list.  Stop with -ENOMEM on failure.
 		 */
+		for (i = 0; i < n; i++) {
+			r = kmem_cache_alloc(req_cache, GFP_KERNEL);
+			if (!r) {
+				ret = -ENOMEM;
+				break;
+			}
+			WARN_ON_ONCE(r->state != 0 || !list_empty(&r->node));
+			list_add_tail(&r->node, &held);
+			nheld++;
+		}
 	} else if (!strcmp(op, "free")) {
 		/*
 		 * TODO T5: Free up to n held objects.  Restore the constructed
 		 *   state first: list_del_init() so that node is empty again.
 		 */
+		i = 0;
+		list_for_each_entry_safe(r, tmp, &held, node) {
+			if (i++ >= n)
+				break;
+			list_del_init(&r->node);
+			kmem_cache_free(req_cache, r);
+			nheld--;
+		}
 	} else {
 		ret = -EINVAL;
 	}
@@ -267,6 +349,16 @@ static int __init lfd_mem_init(void)
 	 *   slide 40).  Then create req_pool with POOL_MIN reserved objects
 	 *   from that cache (mempool_create_slab_pool).  Clean up on error.
 	 */
+	req_cache = kmem_cache_create("lfd_req", sizeof(struct lfd_req), 0,
+				      SLAB_HWCACHE_ALIGN, lfd_req_ctor);
+	if (!req_cache)
+		return -ENOMEM;
+
+	req_pool = mempool_create_slab_pool(POOL_MIN, req_cache);
+	if (!req_pool) {
+		kmem_cache_destroy(req_cache);
+		return -ENOMEM;
+	}
 
 	dir = debugfs_create_dir("lfd_mem", NULL);
 	debugfs_create_file("sizes", 0400, dir, NULL, &sizes_fops);
@@ -287,6 +379,8 @@ static void __exit lfd_mem_exit(void)
 		kmem_cache_free(req_cache, r);
 	}
 	/* TODO T5: Destroy the pool, then the cache (order matters: why?). */
+	mempool_destroy(req_pool);
+	kmem_cache_destroy(req_cache);
 }
 
 module_init(lfd_mem_init);
