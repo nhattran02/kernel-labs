@@ -176,13 +176,54 @@ static int __init lfdbuf_init(void)
 	 *   allocate the devs array, then set up each device.  Every failure
 	 *   must undo exactly what was done before it.  Deck 02 slide 5.
 	 */
-	ret = -ENOSYS;
+	ret = alloc_chrdev_region(&lfdbuf_devt, 0, ndevs, "lfdbuf");
+	if (ret)
+		return ret;
+
+	ret = class_register(&lfdbuf_class);
+	if (ret)
+		goto err_region;
+
+	devs = kcalloc(ndevs, sizeof(*devs), GFP_KERNEL);
+	if (!devs) {
+		ret = -ENOMEM;
+		goto err_class;
+	}
+
+	for (i = 0; i < ndevs; i++) {
+		ret = lfdbuf_setup_one(&devs[i], i);
+		if (ret)
+			goto err_devs;
+	}
+
+	pr_info("%u devices of %u bytes, major %d\n",
+		ndevs, size, MAJOR(lfdbuf_devt));
+	return 0;
+
+err_devs:
+	while (i--)
+		lfdbuf_teardown_one(&devs[i], i);
+	kfree(devs);
+err_class:
+	class_unregister(&lfdbuf_class);
+err_region:
+	unregister_chrdev_region(lfdbuf_devt, ndevs);
+
+	pr_err("init failed: %d\n", ret);
 	return ret;
 }
 
 static void __exit lfdbuf_exit(void)
 {
 	/* TODO T1: Tear everything down in the reverse order of lfdbuf_init(). */
+	unsigned int i = ndevs;
+
+	while (i--)
+		lfdbuf_teardown_one(&devs[i], i);
+
+	kfree(devs);
+	class_unregister(&lfdbuf_class);
+	unregister_chrdev_region(lfdbuf_devt, ndevs);
 }
 
 module_init(lfdbuf_init);
