@@ -150,7 +150,34 @@ static int lfdbuf_setup_one(struct lfdbuf *d, unsigned int i)
 	 *   cdev_add() come after every other initialisation step?
 	 *   Deck 02 slides 6, 8, 16.
 	 */
-	ret = -ENOSYS;
+	mutex_init(&d->lock);
+	d->size = size;
+	d->buf = kvzalloc(d->size, GFP_KERNEL);
+	if (!d->buf) {
+		ret = -ENOMEM;
+		goto err_mutex;
+	}
+
+	cdev_init(&d->cdev, &lfdbuf_fops);
+	d->cdev.owner = THIS_MODULE;
+	ret = cdev_add(&d->cdev, devt, 1);
+	if (ret)
+		goto err_buf;
+
+	d->dev = device_create(&lfdbuf_class, NULL, devt, d, "lfdbuf%u", i);
+	if (IS_ERR(d->dev)) {
+		ret = PTR_ERR(d->dev);
+		goto err_cdev;
+	}
+
+	return 0;
+
+err_cdev:
+	cdev_del(&d->cdev);
+err_buf:
+	kvfree(d->buf);
+err_mutex:
+	mutex_destroy(&d->lock);
 	return ret;
 }
 
@@ -160,6 +187,12 @@ static void lfdbuf_teardown_one(struct lfdbuf *d, unsigned int i)
 	 * TODO T2: Undo lfdbuf_setup_one() in reverse order (device_destroy
 	 *   takes the dev_t).
 	 */
+	dev_t devt = MKDEV(MAJOR(lfdbuf_devt), i);
+
+	device_destroy(&lfdbuf_class, devt);
+	cdev_del(&d->cdev);
+	kvfree(d->buf);
+	mutex_destroy(&d->lock);
 }
 
 static int __init lfdbuf_init(void)
