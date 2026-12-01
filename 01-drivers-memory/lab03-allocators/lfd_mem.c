@@ -77,6 +77,13 @@ static void contig_report(struct seq_file *m, const char *what,
 	 *   page_to_pfn(virt_to_page()) for linear-map addresses.  Count
 	 *   the places where pfn != prev + 1.  Deck 01 slides 21-25, 36.
 	 */
+	for (off = 0; off < len; off += PAGE_SIZE) {
+		pfn = vm ? vmalloc_to_pfn(buf + off) :
+			  page_to_pfn(virt_to_page(buf + off));
+		if (off && pfn != prev + 1)
+			breaks++;
+		prev = pfn;
+	}
 	/* %px: this file is root-only and the point is to see raw addresses. */
 	seq_printf(m, "%-12s %7zu bytes at %px (%s) pfn-breaks %d\n", what, len,
 		   buf, vm ? "vmalloc area" : "linear map", breaks);
@@ -89,22 +96,23 @@ static int contig_show(struct seq_file *m, void *v)
 	struct page *pg;
 	void *p;
 
-	p = kmalloc(len, GFP_KERNEL);
+	p = kmalloc(len, GFP_KERNEL); /* 64KB */
 	if (p) {
 		contig_report(m, "kmalloc", p, len);
 		kfree(p);
 	}
-	p = vmalloc(len);
+	p = vmalloc(len);	/* 64KB */
 	if (p) {
 		contig_report(m, "vmalloc", p, len);
 		vfree(p);
 	}
-	pg = alloc_pages(GFP_KERNEL, order);
+	pg = alloc_pages(GFP_KERNEL, order); /* 64KB */
 	if (pg) {
+		/* size = PAGE_SIZE * 2^order */
 		contig_report(m, "alloc_pages", page_address(pg), PAGE_SIZE << order);
 		__free_pages(pg, order);
 	}
-	p = kvmalloc(8 * 1024 * 1024, GFP_KERNEL);
+	p = kvmalloc(8 * 1024 * 1024, GFP_KERNEL); /* 8MB */
 	if (p) {
 		contig_report(m, "kvmalloc-8M", p, 8 * 1024 * 1024);
 		kvfree(p);
