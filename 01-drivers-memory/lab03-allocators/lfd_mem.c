@@ -163,6 +163,7 @@ static int timing_show(struct seq_file *m, void *v)
 	u64 t0, ns;
 	void *p;
 	int i;
+	struct page *pg;
 
 	seq_puts(m, "# allocator             ns/pair (TCG and KASAN inflate these)\n");
 	t0 = ktime_get_ns();
@@ -171,13 +172,30 @@ static int timing_show(struct seq_file *m, void *v)
 		kfree(p);
 	}
 	ns = div_u64(ktime_get_ns() - t0, TIMING_LOOPS);
-	seq_printf(m, "kmalloc(64)            %8llu\n", ns);
+	seq_printf(m, "%-22s %8llu\n", "kmalloc(64)", ns);
 
 	/*
 	 * TODO T4: Time the same loop for vmalloc(4096)/vfree() and for
 	 *   alloc_page()/__free_page(), and print them in the same format.
 	 *   Why is vmalloc so much more expensive than alloc_page()?
 	 */
+	t0 = ktime_get_ns();
+	for (i = 0; i < TIMING_LOOPS; i++) {
+		p = vmalloc(4096);
+		vfree(p);
+	}
+	ns = div_u64(ktime_get_ns() - t0, TIMING_LOOPS);
+	seq_printf(m, "%-22s %8llu\n", "vmalloc(4096)", ns);
+
+	t0 = ktime_get_ns();
+	for (i = 0; i < TIMING_LOOPS; i++) {
+		pg = alloc_page(GFP_KERNEL);
+		if (pg)
+			__free_page(pg);
+	}
+	ns = div_u64(ktime_get_ns() - t0, TIMING_LOOPS);
+	seq_printf(m, "%-22s %8llu\n", "alloc_page()", ns);
+
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(timing);
