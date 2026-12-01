@@ -136,6 +136,19 @@ static int limits_show(struct seq_file *m, void *v)
 	 *   "alloc_pages(max_order+1) ok|FAILED".  Use __GFP_NOWARN for the
 	 *   requests you expect to fail.  What would happen without it?
 	 */
+	p = kmalloc(KMALLOC_MAX_SIZE, GFP_KERNEL);
+	seq_printf(m, "kmalloc(max) %s\n", p ? "ok" : "FAILED");
+	kfree(p);
+
+	p = kmalloc(KMALLOC_MAX_SIZE + 1, GFP_KERNEL | __GFP_NOWARN);
+	seq_printf(m, "kmalloc(max+1) %s\n", p ? "ok" : "FAILED");
+	kfree(p);
+
+	pg = alloc_pages(GFP_KERNEL | __GFP_NOWARN, MAX_PAGE_ORDER + 1);
+	seq_printf(m, "alloc_pages(max_order+1) %s\n", pg ? "ok" : "FAILED");
+	if (pg)
+		__free_pages(pg, MAX_PAGE_ORDER + 1);
+
 	p = NULL;
 	pg = NULL;
 	return 0;
