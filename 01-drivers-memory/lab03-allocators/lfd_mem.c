@@ -257,6 +257,16 @@ static int pool_test(unsigned long n)
 	 *   allocations succeeded", then give every element back with
 	 *   mempool_free().  Why must this test not use GFP_KERNEL?
 	 */
+	for (i = 0; i < n; i++) {
+		v[i] = mempool_alloc(req_pool, GFP_NOWAIT);
+		if (!v[i])
+			break;
+		got++;
+	}
+	pr_info("pool: %lu of %lu allocations succeeded\n", got, n);
+
+	for (i = 0; i < got; i++)
+		mempool_free(v[i], req_pool);
 	kfree(v);
 	return 0;
 }
