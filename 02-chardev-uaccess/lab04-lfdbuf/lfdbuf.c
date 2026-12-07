@@ -209,7 +209,35 @@ static loff_t lfdbuf_llseek(struct file *f, loff_t off, int whence)
 	 *   generic_file_llseek_size(file, off, whence, maxsize, eof) does
 	 *   exactly this; read d->len under the lock.
 	 */
-	return -ESPIPE;
+	struct lfdbuf *d = f->private_data;
+	loff_t offset;
+
+	mutex_lock(&d->lock);
+
+	switch (whence)
+	{
+	case SEEK_CUR:
+		offset = f->f_pos + off;
+		break;
+	case SEEK_END:
+		offset = d->len + off;
+		break;	
+	case SEEK_SET:
+		offset = off;
+		break;		
+	default:
+		offset = -EINVAL;
+		break;
+	}
+
+	if (offset < 0 || offset > d->size) {
+		mutex_unlock(&d->lock);
+		return -EINVAL;
+	}
+	f->f_pos = offset;
+
+	mutex_unlock(&d->lock);
+	return offset;
 }
 
 static const struct file_operations lfdbuf_fops = {
