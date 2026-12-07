@@ -84,7 +84,22 @@ static int lfdbuf_open(struct inode *inode, struct file *f)
 	 *   opened for writing with O_TRUNC, empty the device (len = 0).
 	 *   Deck 02 slides 10-11.
 	 */
-	return -ENOSYS;
+	struct lfdbuf *d = container_of(inode->i_cdev, struct lfdbuf, cdev);
+	f->private_data = d;
+
+	mutex_lock(&d->lock);
+	d->opens++;
+
+	if (((f->f_flags & O_ACCMODE) != O_RDONLY) /* Only in writing mode */
+		&& f->f_flags & O_TRUNC) {
+		pr_info("O_TRUNC in writing mode (WRONLY, RDWR)\n");
+		d->len = 0;
+		memset(d->buf, 0, d->size);
+	}
+
+	mutex_unlock(&d->lock);
+
+	return 0;
 }
 
 static int lfdbuf_release(struct inode *inode, struct file *f)
