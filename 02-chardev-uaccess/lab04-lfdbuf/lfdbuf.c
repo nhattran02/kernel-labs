@@ -115,7 +115,37 @@ static ssize_t lfdbuf_read(struct file *f, char __user *ubuf, size_t count,
 	 *   *ppos to user space under d->lock.  simple_read_from_buffer()
 	 *   does the bounds checks and advances *ppos.  Deck 02 slide 12.
 	 */
-	return -ENOSYS;
+	struct lfdbuf *d = f->private_data;
+	loff_t pos = *ppos;
+	unsigned long not_copied;
+	size_t ret;
+
+	mutex_lock(&d->lock);
+
+	if (pos < 0) {
+		ret = -EINVAL;	
+		goto err;
+	}
+	if (!count || pos >= d->len) {
+		ret = 0;
+		goto err;
+	}
+	if (count > d->len - pos)
+		count = d->len - pos;
+
+	not_copied = copy_to_user(ubuf, d->buf + pos, count); 
+	if (not_copied == count) {
+		ret = -EFAULT;
+		goto err;
+	}
+
+	count -= not_copied;
+	*ppos += count;
+	ret = count;
+
+err:
+	mutex_unlock(&d->lock);
+	return ret;
 }
 
 static ssize_t lfdbuf_write(struct file *f, const char __user *ubuf,
@@ -129,7 +159,47 @@ static ssize_t lfdbuf_write(struct file *f, const char __user *ubuf,
 	 *   leaves a gap: it must read back as zeros, never as stale data
 	 *   left over from before an O_TRUNC.  Deck 02 slide 13.
 	 */
-	return -ENOSYS;
+	struct lfdbuf *d = f->private_data;
+	loff_t pos = *ppos;
+	int ret;
+	size_t not_written;
+
+	mutex_lock(&d->lock);
+
+	if (pos < 0) {
+		ret = -EINVAL;
+		goto err;
+	}
+	if (!count) {
+		ret = 0;
+		goto err;
+	}
+	if (pos >= d->size) {
+		ret = -ENOSPC;
+		goto err;
+	}
+	if (count > d->size - pos)
+		count = d->size - pos;
+
+	if (pos > d->len) {
+		memset(d->buf + d->len, '\0', 
+				pos - d->len);
+	}
+
+	not_written = copy_from_user(d->buf + pos, ubuf, count);
+	if (not_written == count) {
+		ret = -EFAULT;
+		goto err;
+	}
+
+	count -= not_written;
+	*ppos += count;
+	if (*ppos > d->len)
+		d->len = *ppos;
+	ret = count;
+err:
+	mutex_unlock(&d->lock);
+	return ret;
 }
 
 static loff_t lfdbuf_llseek(struct file *f, loff_t off, int whence)
