@@ -63,9 +63,63 @@ static DEVICE_ATTR_RO(size);
  *   the device, anything else is -EINVAL (kstrtobool).  Use sysfs_emit
  *   and the DEVICE_ATTR_RO/WO macros.  Deck 05 slides 9-10.
  */
+static ssize_t len_show(struct device *dev, struct device_attribute *attr,
+			 	char *buf)
+{
+	ssize_t ret;
+	struct lfdbuf *d = dev_get_drvdata(dev);
+
+	mutex_lock(&d->lock);
+	ret = sysfs_emit(buf, "%zu\n", d->len);
+	mutex_unlock(&d->lock);
+
+	return ret;
+}
+static DEVICE_ATTR_RO(len);
+
+static ssize_t opens_show(struct device *dev, struct device_attribute *attr,
+			 	char *buf)
+{
+	ssize_t ret;
+	struct lfdbuf *d = dev_get_drvdata(dev);
+
+	mutex_lock(&d->lock);
+	ret = sysfs_emit(buf, "%lu\n", d->opens);
+	mutex_unlock(&d->lock);
+
+	return ret;
+}
+static DEVICE_ATTR_RO(opens);
+
+static ssize_t clear_store(struct device *dev,
+                           struct device_attribute *attr,
+                           const char *buf, size_t count)
+{
+	ssize_t ret;
+	bool clear;
+	struct lfdbuf *d = dev_get_drvdata(dev);
+
+	ret = kstrtobool(buf, &clear);
+	if (ret || !clear)
+		return -EINVAL;
+
+	mutex_lock(&d->lock);
+
+	d->len = 0;
+	memset(d->buf, 0, d->size);
+
+	mutex_unlock(&d->lock);
+
+	return count;
+}
+static DEVICE_ATTR_WO(clear);
+
 
 static struct attribute *lfdbuf_attrs[] = {
 	&dev_attr_size.attr,
+	&dev_attr_opens.attr,
+	&dev_attr_clear.attr,
+	&dev_attr_len.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(lfdbuf);
