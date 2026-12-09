@@ -12,6 +12,8 @@
 #include <linux/mutex.h>
 #include <linux/capability.h>
 #include <linux/nospec.h>
+#include <linux/overflow.h>
+#include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/kernel.h>
 
@@ -85,14 +87,39 @@ static long do_write(void __user *uarg)
 
 static long do_bulk_read(void __user *uarg)
 {
+	struct lfdregs_bulk b;
+	size_t len;
+	u32 *kbuf;
+	long ret = 0;
+
 	/*
 	 * TODO T4: Validate first/count against LFDREGS_NREGS without integer
 	 *   overflow (first + count can wrap!), then copy count registers to
-	 *   u64_to_user_ptr(b.buf).  Copy a snapshot: never call
-	 *   copy_to_user() while holding a lock you also take elsewhere
+	 *   the user buffer.  Snapshot under the lock into a kernel buffer:
+	 *   never copy_to_user() while holding a lock you also take elsewhere
 	 *   without thinking about page faults.  count == 0 is a no-op.
 	 */
-	return -ENOTTY;
+	if (copy_from_user(&b, uarg, sizeof(b)))
+		return -EFAULT;
+	if (b.first > LFDREGS_NREGS || b.count > LFDREGS_NREGS - b.first)
+		return -EINVAL;
+	if (!b.count)
+		return 0;
+
+	len = array_size(b.count, sizeof(*kbuf));
+	kbuf = kmalloc(len, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	mutex_lock(&regs_lock);
+	memcpy(kbuf, &regs[b.first], len);
+	mutex_unlock(&regs_lock);
+
+	if (copy_to_user(u64_to_user_ptr(b.buf), kbuf, len))
+		ret = -EFAULT;
+
+	kfree(kbuf);
+	return ret;
 }
 
 static long lfdregs_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
