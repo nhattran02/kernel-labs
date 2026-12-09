@@ -160,6 +160,7 @@ static const struct file_operations lfdregs_fops = {
 	 *   Our arguments are pointers to layout-identical structs: which
 	 *   generic helper fits?  Deck 02 slide 37.
 	 */
+	.compat_ioctl = compat_ptr_ioctl,
 };
 
 static struct miscdevice lfdregs_misc = {
