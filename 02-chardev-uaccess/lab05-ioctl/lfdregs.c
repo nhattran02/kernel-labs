@@ -78,7 +78,25 @@ static long lfdregs_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	 *   magic numbers) must return -ENOTTY, not -EINVAL.  RESET requires
 	 *   CAP_SYS_ADMIN (-EPERM otherwise).  Deck 02 slide 36.
 	 */
-	return -ENOTTY;
+	switch (cmd) {
+	case LFDREGS_GET_INFO:
+		return do_get_info(uarg);
+	case LFDREGS_READ:
+		return do_read(uarg);
+	case LFDREGS_WRITE:
+		return do_write(uarg);
+	case LFDREGS_BULK_READ:
+		return do_bulk_read(uarg);
+	case LFDREGS_RESET:
+		if (!capable(CAP_SYS_ADMIN))
+			return -EPERM;
+		mutex_lock(&regs_lock);
+		regs_reset();
+		mutex_unlock(&regs_lock);
+		return 0;
+	default:
+		return -ENOTTY;
+	}
 }
 
 static const struct file_operations lfdregs_fops = {
