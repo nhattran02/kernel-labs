@@ -149,11 +149,33 @@ static long fill_user(struct lfdshm_fill __user *uarg)
 	 *   Release with unpin_user_pages_dirty_lock(..., true): why dirty?
 	 *   Deck 02 slide 26.
 	 */
-	pinned = 0;
-	i = 0;
-	pfn[0] = 0;
-	ret = -ENOTTY;
-	goto out_free;
+	pinned = pin_user_pages_fast(fl.addr, n, FOLL_WRITE, pv);
+	if (pinned != n) {
+		ret = -EFAULT;
+
+        if (pinned > 0)
+            unpin_user_pages_dirty_lock(pv, pinned, false);
+
+		goto out_free;
+	}
+
+	for (i = 0; i < n; i ++) {
+		void *kaddr;
+		pfn[i] = page_to_pfn(pv[i]);
+		kaddr = kmap_local_page(pv[i]);
+        memset(kaddr, fl.pattern & 0xff, PAGE_SIZE);
+		kunmap_local(kaddr);
+	}
+
+	if (copy_to_user(u64_to_user_ptr(fl.pfns), pfn, 
+				sizeof(u64) * n)) {
+		ret = -EFAULT;
+		goto out_unpin;
+	}
+
+out_unpin:
+    unpin_user_pages_dirty_lock(pv, n, true);
+
 out_free:
 	kfree(pv);
 	return ret;
