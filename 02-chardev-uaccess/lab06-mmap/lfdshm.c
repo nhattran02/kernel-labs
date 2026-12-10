@@ -81,8 +81,12 @@ static int lfdshm_mmap(struct file *f, struct vm_area_struct *vma)
 	 * TODO T1: Only MAP_SHARED mappings make sense for a shared buffer:
 	 *   reject others with -EINVAL (look for VM_SHARED in vma->vm_flags).
 	 *   Reject mappings that do not fit: off + len > buf_size (careful
-	 *   with overflow).  Deck 02 slides 27-29.
+	 *   with overflow).  Deck 02 slides 27-29. (len > buf_size - off)
 	 */
+	if (!(vma->vm_flags & VM_SHARED))
+		return -EINVAL;
+	if (off >= buf_size || len  > buf_size - off)
+		return -EINVAL;
 
 	if (fault_mode) {
 		/*
