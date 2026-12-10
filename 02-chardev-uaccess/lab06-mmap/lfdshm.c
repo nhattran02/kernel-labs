@@ -65,7 +65,24 @@ static vm_fault_t lfdshm_fault(struct vm_fault *vmf)
 	 *   get_page() (the core mm drops it when unmapping), count the fault,
 	 *   return 0.  Deck 02 slide 30.
 	 */
-	return VM_FAULT_SIGBUS;
+	struct page *pg;
+	void *addr;
+
+	if (vmf->pgoff >= pages)
+		return VM_FAULT_SIGBUS;
+	
+	addr = buf + (vmf->pgoff << PAGE_SHIFT);
+	pg = vmalloc_to_page(addr);
+	if (!pg) 
+		return VM_FAULT_SIGBUS;
+	
+	get_page(pg);
+
+	vmf->page = pg;
+
+	atomic64_inc(&nfaults);
+	
+	return 0;
 }
 
 static const struct vm_operations_struct lfdshm_vm_ops = {
@@ -93,7 +110,9 @@ static int lfdshm_mmap(struct file *f, struct vm_area_struct *vma)
 		 * TODO T3: Do not map anything now: install lfdshm_vm_ops and mark
 		 *   the VMA VM_DONTEXPAND | VM_DONTDUMP with vm_flags_set().
 		 */
-		return -ENODEV;
+		vma->vm_ops = &lfdshm_vm_ops;
+		vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
+		return 0;
 	}
 	/*
 	 * TODO T2: Map the whole range now with remap_vmalloc_range(vma, buf,
