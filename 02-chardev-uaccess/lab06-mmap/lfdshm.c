@@ -99,7 +99,7 @@ static int lfdshm_mmap(struct file *f, struct vm_area_struct *vma)
 	 * TODO T2: Map the whole range now with remap_vmalloc_range(vma, buf,
 	 *   vma->vm_pgoff).  Why not remap_pfn_range() for vmalloc memory?
 	 */
-	return -ENODEV;
+	return remap_vmalloc_range(vma, buf, vma->vm_pgoff);
 }
 
 /* ----------------------------------------------------------------- ioctl */
@@ -189,7 +189,9 @@ static int __init lfdshm_init(void)
 	 * TODO T2: Allocate the buffer with vmalloc_user(): zeroed, and marked
 	 *   VM_USERMAP so that remap_vmalloc_range() accepts it.
 	 */
-	buf = NULL;
+	buf = vmalloc_user(buf_size);
+	if (!buf)
+		return -ENOMEM;
 
 	ret = misc_register(&lfdshm_misc);
 	if (ret)
