@@ -41,8 +41,8 @@ struct lfdregs_reg {
  */
 struct lfdregs_bulk {
 	__u32 first;
-	void *buf;
 	__u32 count;
+	__u64 buf;
 };
 
 #define LFDREGS_GET_INFO	_IOR(LFDREGS_IOC_MAGIC, 0x00, struct lfdregs_info)

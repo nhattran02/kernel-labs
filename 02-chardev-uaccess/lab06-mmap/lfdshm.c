@@ -65,7 +65,24 @@ static vm_fault_t lfdshm_fault(struct vm_fault *vmf)
 	 *   get_page() (the core mm drops it when unmapping), count the fault,
 	 *   return 0.  Deck 02 slide 30.
 	 */
-	return VM_FAULT_SIGBUS;
+	struct page *pg;
+	void *addr;
+
+	if (vmf->pgoff >= pages)
+		return VM_FAULT_SIGBUS;
+	
+	addr = buf + (vmf->pgoff << PAGE_SHIFT);
+	pg = vmalloc_to_page(addr);
+	if (!pg) 
+		return VM_FAULT_SIGBUS;
+	
+	get_page(pg);
+
+	vmf->page = pg;
+
+	atomic64_inc(&nfaults);
+	
+	return 0;
 }
 
 static const struct vm_operations_struct lfdshm_vm_ops = {
@@ -81,21 +98,27 @@ static int lfdshm_mmap(struct file *f, struct vm_area_struct *vma)
 	 * TODO T1: Only MAP_SHARED mappings make sense for a shared buffer:
 	 *   reject others with -EINVAL (look for VM_SHARED in vma->vm_flags).
 	 *   Reject mappings that do not fit: off + len > buf_size (careful
-	 *   with overflow).  Deck 02 slides 27-29.
+	 *   with overflow).  Deck 02 slides 27-29. (len > buf_size - off)
 	 */
+	if (!(vma->vm_flags & VM_SHARED))
+		return -EINVAL;
+	if (off >= buf_size || len  > buf_size - off)
+		return -EINVAL;
 
 	if (fault_mode) {
 		/*
 		 * TODO T3: Do not map anything now: install lfdshm_vm_ops and mark
 		 *   the VMA VM_DONTEXPAND | VM_DONTDUMP with vm_flags_set().
 		 */
-		return -ENODEV;
+		vma->vm_ops = &lfdshm_vm_ops;
+		vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
+		return 0;
 	}
 	/*
 	 * TODO T2: Map the whole range now with remap_vmalloc_range(vma, buf,
 	 *   vma->vm_pgoff).  Why not remap_pfn_range() for vmalloc memory?
 	 */
-	return -ENODEV;
+	return remap_vmalloc_range(vma, buf, vma->vm_pgoff);
 }
 
 /* ----------------------------------------------------------------- ioctl */
@@ -126,11 +149,33 @@ static long fill_user(struct lfdshm_fill __user *uarg)
 	 *   Release with unpin_user_pages_dirty_lock(..., true): why dirty?
 	 *   Deck 02 slide 26.
 	 */
-	pinned = 0;
-	i = 0;
-	pfn[0] = 0;
-	ret = -ENOTTY;
-	goto out_free;
+	pinned = pin_user_pages_fast(fl.addr, n, FOLL_WRITE, pv);
+	if (pinned != n) {
+		ret = -EFAULT;
+
+        if (pinned > 0)
+            unpin_user_pages_dirty_lock(pv, pinned, false);
+
+		goto out_free;
+	}
+
+	for (i = 0; i < n; i ++) {
+		void *kaddr;
+		pfn[i] = page_to_pfn(pv[i]);
+		kaddr = kmap_local_page(pv[i]);
+        memset(kaddr, fl.pattern & 0xff, PAGE_SIZE);
+		kunmap_local(kaddr);
+	}
+
+	if (copy_to_user(u64_to_user_ptr(fl.pfns), pfn, 
+				sizeof(u64) * n)) {
+		ret = -EFAULT;
+		goto out_unpin;
+	}
+
+out_unpin:
+    unpin_user_pages_dirty_lock(pv, n, true);
+
 out_free:
 	kfree(pv);
 	return ret;
@@ -185,7 +230,9 @@ static int __init lfdshm_init(void)
 	 * TODO T2: Allocate the buffer with vmalloc_user(): zeroed, and marked
 	 *   VM_USERMAP so that remap_vmalloc_range() accepts it.
 	 */
-	buf = NULL;
+	buf = vmalloc_user(buf_size);
+	if (!buf)
+		return -ENOMEM;
 
 	ret = misc_register(&lfdshm_misc);
 	if (ret)

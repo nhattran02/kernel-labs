@@ -12,6 +12,8 @@
 #include <linux/mutex.h>
 #include <linux/capability.h>
 #include <linux/nospec.h>
+#include <linux/overflow.h>
+#include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/kernel.h>
 
@@ -38,35 +40,86 @@ static long do_get_info(void __user *uarg)
 
 static long do_read(void __user *uarg)
 {
+	struct lfdregs_reg r;
+
 	/*
 	 * TODO T3: Copy a struct lfdregs_reg in, validate index (-EINVAL),
 	 *   read the register under the lock, copy the struct back.
 	 *   The index comes from user space and selects an array element:
 	 *   also clamp it with array_index_nospec() (Spectre v1, see
-	 *   Documentation/process/speculation.rst).
+	 *   Documentation/staging/speculation.rst).
 	 */
-	return -ENOTTY;
+	if (copy_from_user(&r, uarg, sizeof(r)))
+		return -EFAULT;
+	if (r.index >= LFDREGS_NREGS)
+		return -EINVAL;
+	r.index = array_index_nospec(r.index, LFDREGS_NREGS);
+
+	mutex_lock(&regs_lock);
+	r.value = regs[r.index];
+	mutex_unlock(&regs_lock);
+
+	return copy_to_user(uarg, &r, sizeof(r)) ? -EFAULT : 0;
 }
 
 static long do_write(void __user *uarg)
 {
+	struct lfdregs_reg r;
+
 	/*
 	 * TODO T3: Like do_read(), but store the value.  Register 0 (the ID)
 	 *   is read-only: -EPERM.
 	 */
-	return -ENOTTY;
+	if (copy_from_user(&r, uarg, sizeof(r)))
+		return -EFAULT;
+	if (r.index >= LFDREGS_NREGS)
+		return -EINVAL;
+	if (r.index == 0)
+		return -EPERM;
+	r.index = array_index_nospec(r.index, LFDREGS_NREGS);
+
+	mutex_lock(&regs_lock);
+	regs[r.index] = r.value;
+	mutex_unlock(&regs_lock);
+
+	return 0;
 }
 
 static long do_bulk_read(void __user *uarg)
 {
+	struct lfdregs_bulk b;
+	size_t len;
+	u32 *kbuf;
+	long ret = 0;
+
 	/*
 	 * TODO T4: Validate first/count against LFDREGS_NREGS without integer
 	 *   overflow (first + count can wrap!), then copy count registers to
-	 *   u64_to_user_ptr(b.buf).  Copy a snapshot: never call
-	 *   copy_to_user() while holding a lock you also take elsewhere
+	 *   the user buffer.  Snapshot under the lock into a kernel buffer:
+	 *   never copy_to_user() while holding a lock you also take elsewhere
 	 *   without thinking about page faults.  count == 0 is a no-op.
 	 */
-	return -ENOTTY;
+	if (copy_from_user(&b, uarg, sizeof(b)))
+		return -EFAULT;
+	if (b.first > LFDREGS_NREGS || b.count > LFDREGS_NREGS - b.first)
+		return -EINVAL;
+	if (!b.count)
+		return 0;
+
+	len = array_size(b.count, sizeof(*kbuf));
+	kbuf = kmalloc(len, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	mutex_lock(&regs_lock);
+	memcpy(kbuf, &regs[b.first], len);
+	mutex_unlock(&regs_lock);
+
+	if (copy_to_user(u64_to_user_ptr(b.buf), kbuf, len))
+		ret = -EFAULT;
+
+	kfree(kbuf);
+	return ret;
 }
 
 static long lfdregs_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
@@ -78,7 +131,25 @@ static long lfdregs_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	 *   magic numbers) must return -ENOTTY, not -EINVAL.  RESET requires
 	 *   CAP_SYS_ADMIN (-EPERM otherwise).  Deck 02 slide 36.
 	 */
-	return -ENOTTY;
+	switch (cmd) {
+	case LFDREGS_GET_INFO:
+		return do_get_info(uarg);
+	case LFDREGS_READ:
+		return do_read(uarg);
+	case LFDREGS_WRITE:
+		return do_write(uarg);
+	case LFDREGS_BULK_READ:
+		return do_bulk_read(uarg);
+	case LFDREGS_RESET:
+		if (!capable(CAP_SYS_ADMIN))
+			return -EPERM;
+		mutex_lock(&regs_lock);
+		regs_reset();
+		mutex_unlock(&regs_lock);
+		return 0;
+	default:
+		return -ENOTTY;
+	}
 }
 
 static const struct file_operations lfdregs_fops = {
@@ -89,6 +160,7 @@ static const struct file_operations lfdregs_fops = {
 	 *   Our arguments are pointers to layout-identical structs: which
 	 *   generic helper fits?  Deck 02 slide 37.
 	 */
+	.compat_ioctl = compat_ptr_ioctl,
 };
 
 static struct miscdevice lfdregs_misc = {
